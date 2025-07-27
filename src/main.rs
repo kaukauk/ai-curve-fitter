@@ -4,7 +4,15 @@ use eframe::{egui, NativeOptions};
 use egui::{CentralPanel, Slider, TopBottomPanel, TextStyle};
 use std::sync::{Arc, Mutex};
 use actix_web::{web, App, HttpResponse, HttpServer};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+mod curve_fitter;
+
+#[derive(Deserialize, Serialize, Clone)]
+struct Point {
+    x: f64,
+    y: f64,
+}
 
 #[derive(Deserialize)]
 struct CoeffsUpdate {
@@ -30,12 +38,29 @@ async fn update_coeffs(
     HttpResponse::Ok().finish()
 }
 
+async fn fit_curve_handler(points: web::Json<Vec<Point>>) -> HttpResponse {
+    let input_points: Vec<curve_fitter::Point> = points
+        .iter()
+        .map(|p| curve_fitter::Point { x: p.x, y: p.y })
+        .collect();
+
+    let fitted_points = curve_fitter::fit_curve(&input_points);
+
+    let response_points: Vec<Point> = fitted_points
+        .iter()
+        .map(|p| Point { x: p.x, y: p.y })
+        .collect();
+
+    HttpResponse::Ok().json(response_points)
+}
+
 async fn run_server(coeffs: Arc<Mutex<Vec<f64>>>, ctx: egui::Context) -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(coeffs.clone()))
             .app_data(web::Data::new(ctx.clone()))
             .route("/coeffs", web::post().to(update_coeffs))
+            .route("/fit_curve", web::post().to(fit_curve_handler))
     })
     .bind(("127.0.0.1", 8081))?
     .run()
