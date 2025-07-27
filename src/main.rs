@@ -5,7 +5,6 @@ use egui::{CentralPanel, Slider, TopBottomPanel, TextStyle};
 use std::sync::{Arc, Mutex};
 use actix_web::{web, App, HttpResponse, HttpServer};
 use serde::{Deserialize, Serialize};
-use rand::Rng;
 
 mod curve_fitter;
 
