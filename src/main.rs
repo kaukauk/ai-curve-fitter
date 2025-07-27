@@ -37,7 +37,7 @@ async fn run_server(coeffs: Arc<Mutex<Vec<f64>>>, repaint_tx: mpsc::Sender<()>) 
             .app_data(web::Data::new(repaint_tx.clone()))
             .route("/coeffs", web::post().to(update_coeffs))
     })
-    .bind(("127.0.0.1", 8080))?
+    .bind(("127.0.0.1", 8081))?
     .run()
     .await
 }
