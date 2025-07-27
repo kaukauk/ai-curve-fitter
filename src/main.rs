@@ -1,3 +1,4 @@
+use std::sync::mpsc;
 use std::thread;
 use eframe::{egui, NativeOptions};
 use egui::{CentralPanel, Slider, TopBottomPanel, TextStyle};
@@ -13,20 +14,27 @@ struct CoeffsUpdate {
 async fn update_coeffs(
     coeffs: web::Data<Arc<Mutex<Vec<f64>>>>,
     update: web::Json<CoeffsUpdate>,
+    repaint_tx: web::Data<mpsc::Sender<()>>,
 ) -> HttpResponse {
     if update.coeffs.len() > 5 || update.coeffs.is_empty() {
         return HttpResponse::BadRequest().body("Number of coefficients must be between 1 and 5.");
     }
+    let mut new_coeffs = update.coeffs.clone();
+    new_coeffs.reverse();
+
     let mut coeffs_lock = coeffs.lock().unwrap();
-    *coeffs_lock = update.coeffs.clone();
+    *coeffs_lock = new_coeffs;
+
+    repaint_tx.send(()).unwrap();
+
     HttpResponse::Ok().finish()
 }
 
-#[actix_web::main]
-async fn run_server(coeffs: Arc<Mutex<Vec<f64>>>) -> std::io::Result<()> {
+async fn run_server(coeffs: Arc<Mutex<Vec<f64>>>, repaint_tx: mpsc::Sender<()>) -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(coeffs.clone()))
+            .app_data(web::Data::new(repaint_tx.clone()))
             .route("/coeffs", web::post().to(update_coeffs))
     })
     .bind(("127.0.0.1", 8080))?
@@ -44,15 +52,20 @@ fn main() {
     let coeffs = Arc::new(Mutex::new(vec![2.0, 0.0, 0.6]));
 
     let server_coeffs = coeffs.clone();
+    let (repaint_tx, repaint_rx) = mpsc::channel();
+
     thread::spawn(move || {
-        run_server(server_coeffs).unwrap();
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(run_server(server_coeffs, repaint_tx))
+            .unwrap();
     });
 
     let options = NativeOptions::default();
     eframe::run_native(
         "Curve Fitter",
         options,
-        Box::new(|_cc| Box::new(MyApp::new(points, coeffs))),
+        Box::new(move |_cc| Box::new(MyApp::new(points, coeffs, repaint_rx))),
     )
     .unwrap();
 }
@@ -60,16 +73,21 @@ fn main() {
 struct MyApp {
     points: Vec<(f64, f64)>,
     coeffs: Arc<Mutex<Vec<f64>>>,
+    repaint_rx: mpsc::Receiver<()>,
 }
 
 impl MyApp {
-    fn new(points: Vec<(f64, f64)>, coeffs: Arc<Mutex<Vec<f64>>>) -> Self {
-        Self { points, coeffs }
+    fn new(points: Vec<(f64, f64)>, coeffs: Arc<Mutex<Vec<f64>>>, repaint_rx: mpsc::Receiver<()>) -> Self {
+        Self { points, coeffs, repaint_rx }
     }
 }
 
 impl eframe::App for MyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.repaint_rx.try_recv().is_ok() {
+            ctx.request_repaint();
+        }
+
         let mut coeffs = self.coeffs.lock().unwrap();
         
         TopBottomPanel::top("controls").show(ctx, |ui| {
