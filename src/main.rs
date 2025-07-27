@@ -15,13 +15,13 @@ struct Point {
 }
 
 #[derive(Deserialize)]
-struct CoeffsUpdate {
+struct Coeffs {
     coeffs: Vec<f64>,
 }
 
 async fn update_coeffs(
     coeffs: web::Data<Arc<Mutex<Vec<f64>>>>,
-    update: web::Json<CoeffsUpdate>,
+    update: web::Json<Coeffs>,
     ctx: web::Data<egui::Context>,
 ) -> HttpResponse {
     if update.coeffs.len() > 5 || update.coeffs.is_empty() {
@@ -38,28 +38,16 @@ async fn update_coeffs(
     HttpResponse::Ok().finish()
 }
 
-async fn fit_curve_handler(
-    points_data: web::Data<Arc<Mutex<Vec<Point>>>>,
-    coeffs_data: web::Data<Arc<Mutex<Vec<f64>>>>,
-    ctx: web::Data<egui::Context>,
-) -> HttpResponse {
-    let points = points_data.lock().unwrap();
-    let input_points: Vec<curve_fitter::Point> = points
-        .iter()
-        .map(|p| curve_fitter::Point { x: p.x, y: p.y })
-        .collect();
+async fn get_points(points: web::Data<Arc<Mutex<Vec<Point>>>>) -> HttpResponse {
+    let points_lock = points.lock().unwrap();
+    HttpResponse::Ok().json(&*points_lock)
+}
 
-    let new_coeffs = curve_fitter::generate_random_coeffs();
-    
-    {
-        let mut coeffs = coeffs_data.lock().unwrap();
-        *coeffs = new_coeffs.clone();
+async fn fit_curve_handler() -> HttpResponse {
+    match curve_fitter::run_fitting_process().await {
+        Ok(results) => HttpResponse::Ok().json(results),
+        Err(e) => HttpResponse::InternalServerError().body(e.to_string()),
     }
-    
-    ctx.request_repaint();
-
-    let fitted_values = curve_fitter::fit_curve(&input_points);
-    HttpResponse::Ok().json(fitted_values)
 }
 
 async fn run_server(
@@ -74,6 +62,7 @@ async fn run_server(
             .app_data(web::Data::new(ctx.clone()))
             .route("/coeffs", web::post().to(update_coeffs))
             .route("/fit_curve", web::get().to(fit_curve_handler))
+            .route("/points", web::get().to(get_points))
     })
     .bind(("127.0.0.1", 8081))?
     .run()
