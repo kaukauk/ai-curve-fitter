@@ -1,0 +1,9 @@
+[package]
+name = "ai-curve-fitter"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = "0.24.1"
+egui = "0.24.1"
+plotters = "0.3.5"
