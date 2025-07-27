@@ -5,10 +5,11 @@ use egui::{CentralPanel, Slider, TopBottomPanel, TextStyle};
 use std::sync::{Arc, Mutex};
 use actix_web::{web, App, HttpResponse, HttpServer};
 use serde::{Deserialize, Serialize};
+use rand::Rng;
 
 mod curve_fitter;
 
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, Copy)]
 struct Point {
     x: f64,
     y: f64,
@@ -38,6 +39,11 @@ async fn update_coeffs(
     HttpResponse::Ok().finish()
 }
 
+async fn get_points(points: web::Data<Arc<Mutex<Vec<Point>>>>) -> HttpResponse {
+    let points_lock = points.lock().unwrap();
+    HttpResponse::Ok().json(&*points_lock)
+}
+
 async fn fit_curve_handler(points: web::Json<Vec<Point>>) -> HttpResponse {
     let input_points: Vec<curve_fitter::Point> = points
         .iter()
@@ -54,13 +60,19 @@ async fn fit_curve_handler(points: web::Json<Vec<Point>>) -> HttpResponse {
     HttpResponse::Ok().json(response_points)
 }
 
-async fn run_server(coeffs: Arc<Mutex<Vec<f64>>>, ctx: egui::Context) -> std::io::Result<()> {
+async fn run_server(
+    coeffs: Arc<Mutex<Vec<f64>>>,
+    points: Arc<Mutex<Vec<Point>>>,
+    ctx: egui::Context,
+) -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(coeffs.clone()))
+            .app_data(web::Data::new(points.clone()))
             .app_data(web::Data::new(ctx.clone()))
             .route("/coeffs", web::post().to(update_coeffs))
             .route("/fit_curve", web::post().to(fit_curve_handler))
+            .route("/points", web::get().to(get_points))
     })
     .bind(("127.0.0.1", 8081))?
     .run()
@@ -68,22 +80,41 @@ async fn run_server(coeffs: Arc<Mutex<Vec<f64>>>, ctx: egui::Context) -> std::io
 }
 
 fn main() {
-    let points = vec![
-        (-2.0, 4.6), (-1.8, 3.9), (-1.6, 3.8), (-1.4, 3.1), (-1.2, 3.3),
-        (-1.0, 2.6), (-0.8, 2.3), (-0.6, 2.0), (-0.4, 1.9), (-0.2, 1.8),
-        (0.0, 2.0), (0.2, 2.5), (0.4, 2.7), (0.6, 3.0), (0.8, 3.1),
-        (1.0, 3.5), (1.2, 3.8), (1.4, 4.1), (1.6, 4.4), (1.8, 4.8),
-    ];
-    let coeffs = Arc::new(Mutex::new(vec![2.0, 0.0, 0.6]));
+    let points = Arc::new(Mutex::new(vec![
+        Point { x: -2.0, y: 4.6 },
+        Point { x: -1.8, y: 3.9 },
+        Point { x: -1.6, y: 3.8 },
+        Point { x: -1.4, y: 3.1 },
+        Point { x: -1.2, y: 3.3 },
+        Point { x: -1.0, y: 2.6 },
+        Point { x: -0.8, y: 2.3 },
+        Point { x: -0.6, y: 2.0 },
+        Point { x: -0.4, y: 1.9 },
+        Point { x: -0.2, y: 1.8 },
+        Point { x: 0.0, y: 2.0 },
+        Point { x: 0.2, y: 2.5 },
+        Point { x: 0.4, y: 2.7 },
+        Point { x: 0.6, y: 3.0 },
+        Point { x: 0.8, y: 3.1 },
+        Point { x: 1.0, y: 3.5 },
+        Point { x: 1.2, y: 3.8 },
+        Point { x: 1.4, y: 4.1 },
+        Point { x: 1.6, y: 4.4 },
+        Point { x: 1.8, y: 4.8 },
+    ]));
+
+    // Update the coefficients with random values
+    let coeffs = Arc::new(Mutex::new(vec![0.0, 0.0, 0.0]));
 
     let server_coeffs = coeffs.clone();
+    let server_points = points.clone();
     let (ctx_tx, ctx_rx) = mpsc::channel();
 
     thread::spawn(move || {
         let ctx = ctx_rx.recv().unwrap();
         tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(run_server(server_coeffs, ctx))
+            .block_on(run_server(server_coeffs, server_points, ctx))
             .unwrap();
     });
 
@@ -100,12 +131,12 @@ fn main() {
 }
 
 struct MyApp {
-    points: Vec<(f64, f64)>,
+    points: Arc<Mutex<Vec<Point>>>,
     coeffs: Arc<Mutex<Vec<f64>>>,
 }
 
 impl MyApp {
-    fn new(points: Vec<(f64, f64)>, coeffs: Arc<Mutex<Vec<f64>>>) -> Self {
+    fn new(points: Arc<Mutex<Vec<Point>>>, coeffs: Arc<Mutex<Vec<f64>>>) -> Self {
         Self { points, coeffs }
     }
 }
@@ -113,6 +144,7 @@ impl MyApp {
 impl eframe::App for MyApp {
     fn update(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut coeffs = self.coeffs.lock().unwrap();
+        let points = self.points.lock().unwrap();
 
         TopBottomPanel::top("controls").show(_ctx, |ui| {
             ui.horizontal(|ui| {
@@ -173,8 +205,8 @@ impl eframe::App for MyApp {
             };
 
             // Draw points
-            for &(x, y) in &self.points {
-                let pos = to_screen((x, y));
+            for &p in points.iter() {
+                let pos = to_screen((p.x, p.y));
                 painter.circle_filled(pos, 3.0, egui::Color32::RED);
             }
 
@@ -190,10 +222,16 @@ impl eframe::App for MyApp {
             }
 
             // Calculate and display squared error
-            let squared_error: f64 = self.points.iter().map(|&(px, py)| {
-                let curve_y = coeffs.iter().enumerate().fold(0.0, |acc, (i, &c)| acc + c * px.powi(i as i32));
-                (py - curve_y).powi(2)
-            }).sum();
+            let squared_error: f64 = points
+                .iter()
+                .map(|&p| {
+                    let curve_y = coeffs
+                        .iter()
+                        .enumerate()
+                        .fold(0.0, |acc, (i, &c)| acc + c * p.x.powi(i as i32));
+                    (p.y - curve_y).powi(2)
+                })
+                .sum();
 
             let error_text = format!("Sq. Error: {:.2}", squared_error);
             let text_pos = egui::pos2(rect.right() - 100.0, rect.bottom() - 20.0);
