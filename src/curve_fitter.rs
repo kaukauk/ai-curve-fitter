@@ -59,16 +59,10 @@ async fn get_current_coeffs(client: &Client) -> Result<Vec<f64>, Box<dyn Error>>
 }
 
 async fn update_remote_coeffs(client: &Client, coeffs: &[f64]) -> Result<(), reqwest::Error> {
-    // The UI expects coefficients in reverse order (highest power first)
-    // But our model uses them as [a, b, c] for ax² + bx + c
-    // So we need to reverse them before sending
-    let mut reversed_coeffs = coeffs.to_vec();
-    reversed_coeffs.reverse();
-    
     client
         .post("http://127.0.0.1:8081/coeffs")
         .json(&Coeffs {
-            coeffs: reversed_coeffs,
+            coeffs: coeffs.to_vec(),
         })
         .send()
         .await?
