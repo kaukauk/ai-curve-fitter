@@ -14,7 +14,7 @@ struct Point {
     y: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Coeffs {
     coeffs: Vec<f64>,
 }
@@ -43,11 +43,25 @@ async fn get_points(points: web::Data<Arc<Mutex<Vec<Point>>>>) -> HttpResponse {
     HttpResponse::Ok().json(&*points_lock)
 }
 
+async fn fitting_setup_handler() -> HttpResponse {
+    match curve_fitter::setup_fitting_process().await {
+        Ok(coeffs) => HttpResponse::Ok().json(coeffs),
+        Err(e) => HttpResponse::InternalServerError().body(e.to_string()),
+    }
+}
+
 async fn fit_curve_handler() -> HttpResponse {
     match curve_fitter::run_fitting_process().await {
         Ok(results) => HttpResponse::Ok().json(results),
         Err(e) => HttpResponse::InternalServerError().body(e.to_string()),
     }
+}
+
+async fn get_current_coeffs(coeffs: web::Data<Arc<Mutex<Vec<f64>>>>) -> HttpResponse {
+    let coeffs_lock = coeffs.lock().unwrap();
+    HttpResponse::Ok().json(Coeffs {
+        coeffs: coeffs_lock.clone(),
+    })
 }
 
 async fn run_server(
@@ -61,7 +75,9 @@ async fn run_server(
             .app_data(web::Data::new(points.clone()))
             .app_data(web::Data::new(ctx.clone()))
             .route("/coeffs", web::post().to(update_coeffs))
+            .route("/current_coeffs", web::get().to(get_current_coeffs))
             .route("/fit_curve", web::get().to(fit_curve_handler))
+            .route("/fitting_setup", web::get().to(fitting_setup_handler))
             .route("/points", web::get().to(get_points))
     })
     .bind(("127.0.0.1", 8081))?
