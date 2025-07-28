@@ -43,8 +43,16 @@ async fn get_points(points: web::Data<Arc<Mutex<Vec<Point>>>>) -> HttpResponse {
     HttpResponse::Ok().json(&*points_lock)
 }
 
-async fn fitting_setup_handler() -> HttpResponse {
-    match curve_fitter::setup_fitting_process().await {
+#[derive(Deserialize)]
+struct FitRequest {
+    degree: usize,
+}
+
+async fn fitting_setup_handler(fit_request: web::Query<FitRequest>) -> HttpResponse {
+    if fit_request.degree > 5 {
+        return HttpResponse::BadRequest().body("Degree must be between 0 and 5.");
+    }
+    match curve_fitter::setup_fitting_process(fit_request.degree).await {
         Ok(coeffs) => HttpResponse::Ok().json(coeffs),
         Err(e) => HttpResponse::InternalServerError().body(e.to_string()),
     }

@@ -19,19 +19,15 @@ pub struct FittingData {
     pub x: f64,            // Original x coordinate
     pub y_actual: f64,     // Original y coordinate
     pub y_pred: f64,       // Predicted y coordinate
-    pub features: Vec<f64>, // [x^2, x, 1] features
+    pub features: Vec<f64>, // [x^p, x^(p-1), ..., 1] features
     pub loss: f64,         // Individual loss: (y_pred - y_actual)^2
 }
 
 #[derive(Debug, Clone)]
 pub struct Derivatives {
     pub dL_dy_pred: f64,   // Derivative of loss with respect to y_pred
-    pub dy_pred_da: f64,   // Derivative of y_pred with respect to a (x^2)
-    pub dy_pred_db: f64,   // Derivative of y_pred with respect to b (x)
-    pub dy_pred_dc: f64,   // Derivative of y_pred with respect to c (1)
-    pub dL_da: f64,        // Derivative of loss with respect to a
-    pub dL_db: f64,        // Derivative of loss with respect to b
-    pub dL_dc: f64,        // Derivative of loss with respect to c
+    pub dy_pred_d_coeffs: Vec<f64>, // Derivatives of y_pred w.r.t. each coefficient
+    pub dL_d_coeffs: Vec<f64>, // Derivatives of Loss w.r.t. each coefficient
 }
 
 async fn get_points(client: &Client) -> Result<Vec<Point>, reqwest::Error> {
@@ -70,30 +66,38 @@ async fn update_remote_coeffs(client: &Client, coeffs: &[f64]) -> Result<(), req
     Ok(())
 }
 
-fn generate_random_coeffs() -> Vec<f64> {
+fn generate_random_coeffs(degree: usize) -> Vec<f64> {
     let mut rng = rand::thread_rng();
-    vec![
-        rng.gen_range(-10.0..=10.0), // a
-        rng.gen_range(-10.0..=10.0), // b
-        rng.gen_range(-10.0..=10.0), // c
-    ]
+    (0..=degree)
+        .map(|_| rng.gen_range(-10.0..=10.0))
+        .collect()
 }
 
 fn forward_pass(points: &[Point], coeffs: &[f64]) -> Vec<FittingData> {
-    let a = coeffs[0];
-    let b = coeffs[1];
-    let c = coeffs[2];
+    if coeffs.is_empty() {
+        return vec![];
+    }
+    let degree = coeffs.len() - 1;
 
     points
         .iter()
         .map(|point| {
             let x = point.x;
             let y_actual = point.y;
-            let features = vec![x * x, x, 1.0];
-            let y_pred = a * features[0] + b * features[1] + c * features[2];
+
+            let features: Vec<f64> = (0..=degree)
+                .map(|i| x.powi((degree - i) as i32))
+                .collect();
+
+            let y_pred = coeffs
+                .iter()
+                .zip(features.iter())
+                .map(|(c, f)| c * f)
+                .sum();
+
             let error = y_pred - y_actual;
             let loss = error * error;
-            
+
             FittingData {
                 x,
                 y_actual,
@@ -117,60 +121,65 @@ fn backpropagation(fitting_data: &[FittingData]) -> Vec<Derivatives> {
     fitting_data
         .iter()
         .map(|data| {
-            // Calculate dL/dy_pred = 2*(y_pred - y_actual)
             let dL_dy_pred = 2.0 * (data.y_pred - data.y_actual);
-            
-            // Derivatives of y_pred with respect to coefficients
-            let dy_pred_da = data.features[0]; // x^2
-            let dy_pred_db = data.features[1]; // x
-            let dy_pred_dc = data.features[2]; // 1
-            
-            // Chain rule to get derivatives of loss with respect to coefficients
-            let dL_da = dL_dy_pred * dy_pred_da;
-            let dL_db = dL_dy_pred * dy_pred_db;
-            let dL_dc = dL_dy_pred * dy_pred_dc;
-            
+
+            let dy_pred_d_coeffs = data.features.clone();
+
+            let dL_d_coeffs = dy_pred_d_coeffs
+                .iter()
+                .map(|d| dL_dy_pred * d)
+                .collect();
+
             Derivatives {
                 dL_dy_pred,
-                dy_pred_da,
-                dy_pred_db,
-                dy_pred_dc,
-                dL_da,
-                dL_db,
-                dL_dc,
+                dy_pred_d_coeffs,
+                dL_d_coeffs,
             }
         })
         .collect()
 }
 
-fn calculate_average_derivatives(derivatives: &[Derivatives]) -> (f64, f64, f64) {
+fn calculate_average_derivatives(derivatives: &[Derivatives]) -> Vec<f64> {
+    if derivatives.is_empty() {
+        return vec![];
+    }
+    let num_coeffs = derivatives[0].dL_d_coeffs.len();
+    if num_coeffs == 0 {
+        return vec![];
+    }
     let count = derivatives.len() as f64;
-    
-    let sum_dL_da = derivatives.iter().map(|d| d.dL_da).sum::<f64>();
-    let sum_dL_db = derivatives.iter().map(|d| d.dL_db).sum::<f64>();
-    let sum_dL_dc = derivatives.iter().map(|d| d.dL_dc).sum::<f64>();
-    
-    (sum_dL_da / count, sum_dL_db / count, sum_dL_dc / count)
+
+    let mut sums = vec![0.0; num_coeffs];
+    for d in derivatives {
+        for (i, d_coeff) in d.dL_d_coeffs.iter().enumerate() {
+            sums[i] += d_coeff;
+        }
+    }
+
+    sums.iter().map(|s| s / count).collect()
 }
 
-fn update_coefficients(coeffs: &mut [f64], avg_derivatives: (f64, f64, f64), learning_rate: f64) {
-    // Multiply derivatives by -1 and apply learning rate
-    coeffs[0] -= learning_rate * avg_derivatives.0;
-    coeffs[1] -= learning_rate * avg_derivatives.1;
-    coeffs[2] -= learning_rate * avg_derivatives.2;
+fn update_coefficients(coeffs: &mut [f64], avg_derivatives: &[f64], learning_rate: f64) {
+    for (coeff, deriv) in coeffs.iter_mut().zip(avg_derivatives.iter()) {
+        *coeff -= learning_rate * deriv;
+    }
 }
 
-pub async fn setup_fitting_process() -> Result<Vec<f64>, Box<dyn Error>> {
+pub async fn setup_fitting_process(degree: usize) -> Result<Vec<f64>, Box<dyn Error>> {
+    if degree > 5 {
+        return Err("Degree cannot be greater than 5".into());
+    }
     let client = Client::new();
 
-    // 1. Generate new random coefficients
-    let new_coeffs = generate_random_coeffs();
-    
-    // 2. Update the graph by sending the new coefficients back to the server
+    let new_coeffs = generate_random_coeffs(degree);
+
     update_remote_coeffs(&client, &new_coeffs).await?;
-    
-    println!("Fitting setup complete with initial coefficients: {:?}", new_coeffs);
-    
+
+    println!(
+        "Fitting setup complete with initial coefficients for degree {}: {:?}",
+        degree, new_coeffs
+    );
+
     Ok(new_coeffs)
 }
 
@@ -183,34 +192,34 @@ pub async fn run_fitting_process() -> Result<Vec<FittingData>, Box<dyn Error>> {
 
     // 2. Fetch current coefficients from the server
     let mut current_coeffs = match get_current_coeffs(&client).await {
-        Ok(coeffs) => coeffs,
-        Err(_) => vec![0.0, 0.0, 0.0], // Default values if fetch fails
+        Ok(coeffs) if !coeffs.is_empty() => coeffs,
+        _ => vec![0.0, 0.0, 0.0], // Default values if fetch fails or is empty
     };
-    
+
     println!("Current coefficients: {:?}", current_coeffs);
-    
+
     // 3. Perform the forward pass with the current coefficients
     let fitting_data = forward_pass(&points, &current_coeffs);
-    
+
+    if fitting_data.is_empty() {
+        return Ok(fitting_data);
+    }
+
     // 4. Calculate the loss
     let loss = calculate_loss(&fitting_data);
     println!("Current loss: {}", loss);
 
     // 5. Calculate derivatives for backpropagation
     let derivatives = backpropagation(&fitting_data);
-    println!("Calculated derivatives for {} points", derivatives.len());
-    
+
     // 6. Calculate average derivatives
     let avg_derivatives = calculate_average_derivatives(&derivatives);
-    println!("Average derivatives:");
-    println!("  dL/da: {}", avg_derivatives.0);
-    println!("  dL/db: {}", avg_derivatives.1);
-    println!("  dL/dc: {}", avg_derivatives.2);
-    
+    println!("Average derivatives: {:?}", avg_derivatives);
+
     // 7. Update coefficients using gradient descent
-    update_coefficients(&mut current_coeffs, avg_derivatives, learning_rate);
+    update_coefficients(&mut current_coeffs, &avg_derivatives, learning_rate);
     println!("Updated coefficients: {:?}", current_coeffs);
-    
+
     // 8. Update the graph with the new coefficients
     update_remote_coeffs(&client, &current_coeffs).await?;
 
