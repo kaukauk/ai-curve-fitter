@@ -68,10 +68,8 @@ pub async fn run_fitting_process() -> Result<Vec<f64>, Box<dyn Error>> {
     let new_coeffs = generate_random_coeffs();
     
     // 3. Update the graph by sending the new coefficients back to the server
-    // Note: The UI expects the coefficients in reverse order [c, b, a]
-    let mut reversed_coeffs = new_coeffs.clone();
-    reversed_coeffs.reverse();
-    update_remote_coeffs(&client, &reversed_coeffs).await?;
+    // The coefficients are already in the correct order: [a, b, c] for ax² + bx + c
+    update_remote_coeffs(&client, &new_coeffs).await?;
     
     // 4. Perform the forward pass with the new coefficients
     let results = forward_pass(&points, &new_coeffs);
