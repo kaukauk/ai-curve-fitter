@@ -185,7 +185,7 @@ pub async fn setup_fitting_process(degree: usize) -> Result<Vec<f64>, Box<dyn Er
 
 pub async fn run_fitting_process() -> Result<Vec<FittingData>, Box<dyn Error>> {
     let client = Client::new();
-    let learning_rate = 0.01;
+    let learning_rate = 0.05;
 
     // 1. Fetch points from the server
     let points = get_points(&client).await?;
